@@ -1,0 +1,243 @@
+from flask import Flask, request, redirect, session, render_template_string
+import sqlite3
+
+app = Flask(__name__)
+app.secret_key = "water_secret"
+
+def db():
+    return sqlite3.connect("water.db")
+
+def setup():
+    con = db()
+    cur = con.cursor()
+
+    cur.execute("CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY,password TEXT,role TEXT,name TEXT)")
+    cur.execute("CREATE TABLE IF NOT EXISTS complaints(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,status TEXT,priority TEXT)")
+    cur.execute("CREATE TABLE IF NOT EXISTS pumps(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT,status TEXT,runtime TEXT)")
+
+    cur.execute("INSERT OR IGNORE INTO users VALUES('gpadmin','1234','gp-admin','GP Administrator')")
+    cur.execute("INSERT OR IGNORE INTO users VALUES('supervisor','1234','supervisor','Block Supervisor')")
+    cur.execute("INSERT OR IGNORE INTO users VALUES('user123','1234','villager','Village Resident')")
+
+    cur.execute("INSERT OR IGNORE INTO pumps VALUES(1,'Main Pump Station','Running','8.2 hrs')")
+    cur.execute("INSERT OR IGNORE INTO pumps VALUES(2,'Backup Pump','Maintenance','0 hrs')")
+    cur.execute("INSERT OR IGNORE INTO pumps VALUES(3,'Booster Pump','Running','7.5 hrs')")
+
+    con.commit()
+    con.close()
+
+HTML = """
+<!DOCTYPE html>
+<html>
+<head>
+<title>Water O&M System</title>
+<style>
+body{font-family:Segoe UI;background:linear-gradient(135deg,#667eea,#764ba2);margin:0}
+.card,.login{background:white;margin:25px;padding:25px;border-radius:15px;box-shadow:0 5px 15px #0003}
+.login{width:350px;margin:90px auto;text-align:center}
+input,select,button{width:95%;padding:12px;margin:8px;border-radius:8px;border:1px solid #ccc}
+button{background:#2196f3;color:white;border:0;font-weight:bold}
+.header{background:white;margin:20px;padding:20px;border-radius:15px;display:flex;justify-content:space-between}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:20px;margin:20px}
+.box{color:white;padding:25px;border-radius:15px;text-align:center}
+.green{background:#28a745}.blue{background:#17a2b8}.red{background:#dc3545}
+table{width:100%;border-collapse:collapse;margin-top:15px}
+th,td{padding:12px;border-bottom:1px solid #ddd}
+th{background:#f2f2f2}
+a{background:#dc3545;color:white;padding:10px 15px;text-decoration:none;border-radius:8px}
+iframe{width:100%;height:430px;border:0;border-radius:12px}
+</style>
+</head>
+<body>
+
+{% if not dashboard %}
+<div class="login">
+<h2>💧 Water O&M System</h2>
+<p>Gram Panchayat Rural Water Supply Monitoring</p>
+{% if error %}<p style="color:red">{{error}}</p>{% endif %}
+<form method="post">
+<select name="role" required>
+<option value="">Select Role</option>
+<option value="gp-admin">GP Admin</option>
+<option value="supervisor">Block Supervisor</option>
+<option value="villager">Villager</option>
+</select>
+<input name="username" placeholder="Username" required>
+<input name="password" placeholder="Password" type="password" required>
+<button>Login</button>
+</form>
+<p><b>Demo:</b><br>gpadmin/1234<br>supervisor/1234<br>user123/1234</p>
+</div>
+
+{% else %}
+<div class="header">
+<div>
+<h2>💧 Water O&M Dashboard - {{name}}</h2>
+<p>Role: {{role}}</p>
+</div>
+<a href="/logout">Logout</a>
+</div>
+
+<div class="grid">
+<div class="box green"><h3>Water Supply</h3><h1>6 AM - 8 AM</h1><p>Daily 2 Hours</p></div>
+<div class="box blue"><h3>Total Pumps</h3><h1>{{pumps|length}}</h1><p>Monitoring</p></div>
+<div class="box red"><h3>Complaints</h3><h1>{{complaints|length}}</h1><p>Registered</p></div>
+</div>
+
+<div class="card">
+<h2>🚰 Pump Management</h2>
+<table>
+<tr><th>ID</th><th>Pump</th><th>Status</th><th>Runtime</th><th>Update</th></tr>
+{% for p in pumps %}
+<tr>
+<td>{{p[0]}}</td><td>{{p[1]}}</td><td>{{p[2]}}</td><td>{{p[3]}}</td>
+<td>
+<form method="post" action="/pump/{{p[0]}}">
+<select name="status">
+<option>Running</option><option>Stopped</option><option>Maintenance</option>
+</select>
+<button>Update</button>
+</form>
+</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+
+<div class="card">
+<h2>📅 Weekly Water Supply Schedule</h2>
+<table>
+<tr><th>Day</th><th>Time</th><th>Duration</th></tr>
+<tr><td>Monday</td><td>6 AM - 8 AM</td><td>2 hrs</td></tr>
+<tr><td>Tuesday</td><td>6 AM - 8 AM</td><td>2 hrs</td></tr>
+<tr><td>Wednesday</td><td>6 AM - 8 AM</td><td>2 hrs</td></tr>
+<tr><td>Thursday</td><td>6 AM - 8 AM</td><td>2 hrs</td></tr>
+<tr><td>Friday</td><td>6 AM - 8 AM</td><td>2 hrs</td></tr>
+<tr><td>Saturday</td><td>6 AM - 9 AM</td><td>3 hrs</td></tr>
+<tr><td>Sunday</td><td>OFF</td><td>No Supply</td></tr>
+</table>
+</div>
+
+<div class="card">
+<h2>📋 Complaint Management</h2>
+<form method="post" action="/complaint">
+<input name="title" placeholder="Enter complaint: No water / Leakage / Dirty water" required>
+<button>Add Complaint</button>
+</form>
+
+<table>
+<tr><th>ID</th><th>Complaint</th><th>Status</th><th>Priority</th><th>Update</th></tr>
+{% for c in complaints %}
+<tr>
+<td>{{c[0]}}</td><td>{{c[1]}}</td><td>{{c[2]}}</td><td>{{c[3]}}</td>
+<td>
+<form method="post" action="/complaint/{{c[0]}}">
+<select name="status">
+<option>Pending</option><option>In Progress</option><option>Resolved</option>
+</select>
+<button>Update</button>
+</form>
+</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+
+<div class="card">
+<h2>📊 Implementation Analytics Dashboard</h2>
+<div class="grid">
+<div class="box blue"><h3>Pump Availability</h3><h1>2/3</h1></div>
+<div class="box green"><h3>Tank Level</h3><h1>66%</h1></div>
+<div class="box red"><h3>Pending Complaints</h3><h1>{{complaints|length}}</h1></div>
+</div>
+</div>
+
+<div class="card">
+<h2>📈 IBM Cognos BI Dashboard</h2>
+<iframe src="https://eu2.ca.analytics.ibm.com/bi/?perspective=dashboard&pathRef=.my_folders%2FNew%2Bdashboard&closeWindowOnLastView=true&ui_appbar=false&ui_navbar=false&shareMode=embedded&action=view&mode=dashboard&nav_filter=true"></iframe>
+</div>
+{% endif %}
+
+</body>
+</html>
+"""
+
+@app.route("/", methods=["GET","POST"])
+def login():
+    if request.method == "POST":
+        role = request.form["role"]
+        user = request.form["username"]
+        pwd = request.form["password"]
+
+        con = db()
+        cur = con.cursor()
+        cur.execute("SELECT * FROM users WHERE username=? AND password=? AND role=?", (user,pwd,role))
+        row = cur.fetchone()
+        con.close()
+
+        if row:
+            session["name"] = row[3]
+            session["role"] = row[2]
+            return redirect("/dashboard")
+        return render_template_string(HTML, error="Invalid login")
+
+    return render_template_string(HTML)
+
+@app.route("/dashboard")
+def dashboard():
+    if "name" not in session:
+        return redirect("/")
+
+    con = db()
+    cur = con.cursor()
+    cur.execute("SELECT * FROM pumps")
+    pumps = cur.fetchall()
+    cur.execute("SELECT * FROM complaints")
+    complaints = cur.fetchall()
+    con.close()
+
+    return render_template_string(
+        HTML,
+        dashboard=True,
+        name=session["name"],
+        role=session["role"],
+        pumps=pumps,
+        complaints=complaints
+    )
+
+@app.route("/complaint", methods=["POST"])
+def complaint():
+    con = db()
+    cur = con.cursor()
+    cur.execute("INSERT INTO complaints(title,status,priority) VALUES(?,?,?)",
+                (request.form["title"],"Pending","Medium"))
+    con.commit()
+    con.close()
+    return redirect("/dashboard")
+
+@app.route("/complaint/<int:id>", methods=["POST"])
+def update_complaint(id):
+    con = db()
+    cur = con.cursor()
+    cur.execute("UPDATE complaints SET status=? WHERE id=?", (request.form["status"],id))
+    con.commit()
+    con.close()
+    return redirect("/dashboard")
+
+@app.route("/pump/<int:id>", methods=["POST"])
+def update_pump(id):
+    con = db()
+    cur = con.cursor()
+    cur.execute("UPDATE pumps SET status=? WHERE id=?", (request.form["status"],id))
+    con.commit()
+    con.close()
+    return redirect("/dashboard")
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect("/")
+
+if __name__ == "__main__":
+    setup()
+    app.run(debug=True)
